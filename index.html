@@ -96,6 +96,8 @@
       .joystick-knob { width: 36px; height: 36px; margin-left: -18px; margin-top: -18px; }
     }
     input[type="text"] { user-select: text; -webkit-user-select: text; }
+    #book-reader { pointer-events: auto; }
+    #book-reader.hidden { display: none; }
   </style>
 </head>
 <body>
@@ -306,6 +308,22 @@
 
   <!-- Phone Interaction Toast -->
   <div id="toast-msg" class="fixed top-16 left-1/2 -translate-x-1/2 z-30 glass-panel rounded-full px-4 py-1.5 text-xs font-medium text-white opacity-0 pointer-events-none transition-opacity duration-300"></div>
+
+  <!-- In-world book interaction panel (also available as a WebXR DOM overlay) -->
+  <div id="book-reader" class="fixed inset-0 z-40 hidden items-center justify-center bg-black/75 p-4">
+    <article class="glass-panel w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-2xl p-5 shadow-2xl">
+      <div class="flex items-start justify-between gap-4">
+        <div>
+          <p id="book-reader-author" class="text-[11px] uppercase tracking-widest text-amber-300"></p>
+          <h2 id="book-reader-title" class="mt-1 text-xl font-semibold text-white"></h2>
+        </div>
+        <button id="book-reader-close" type="button" aria-label="Close book" class="rounded-lg bg-white/10 px-3 py-1.5 text-sm text-white hover:bg-white/20">Close</button>
+      </div>
+      <p id="book-reader-summary" class="mt-4 whitespace-pre-line text-sm leading-7 text-slate-200"></p>
+      <a id="book-reader-link" class="mt-5 inline-flex rounded-lg bg-amber-500 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-amber-400" target="_blank" rel="noopener noreferrer"></a>
+      <p id="book-reader-note" class="mt-3 text-xs leading-5 text-slate-400"></p>
+    </article>
+  </div>
 
   <!-- Bottom Virtual Joysticks & Controls Guide -->
   <div class="fixed bottom-4 left-4 right-4 z-20 flex items-end justify-between pointer-events-none">
@@ -1151,6 +1169,273 @@
       }
       roomGroup.add(plantGroup);
 
+      // Framed art and architectural trim make the room feel lived in.
+      function createWallArtTexture(palette) {
+        const artCanvas = document.createElement('canvas');
+        artCanvas.width = 384;
+        artCanvas.height = 512;
+        const artCtx = artCanvas.getContext('2d');
+        const gradient = artCtx.createLinearGradient(0, 0, 384, 512);
+        gradient.addColorStop(0, palette[0]);
+        gradient.addColorStop(1, palette[1]);
+        artCtx.fillStyle = gradient;
+        artCtx.fillRect(0, 0, 384, 512);
+        artCtx.fillStyle = palette[2];
+        artCtx.beginPath();
+        artCtx.arc(190, 170, 82, 0, Math.PI * 2);
+        artCtx.fill();
+        artCtx.fillStyle = 'rgba(255,255,255,0.2)';
+        artCtx.beginPath();
+        artCtx.moveTo(0, 360); artCtx.lineTo(120, 245); artCtx.lineTo(205, 340);
+        artCtx.lineTo(285, 230); artCtx.lineTo(384, 355); artCtx.lineTo(384, 512); artCtx.lineTo(0, 512);
+        artCtx.closePath(); artCtx.fill();
+        return new THREE.CanvasTexture(artCanvas);
+      }
+
+      function addFramedArt(x, palette) {
+        const frame = new THREE.Group();
+        frame.position.set(x, 2.05, -3.44);
+        const frameMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(0.82, 1.04, 0.08),
+          new THREE.MeshStandardMaterial({ color: 0x4a3022, roughness: 0.42, metalness: 0.18 })
+        );
+        frameMesh.castShadow = true;
+        frame.add(frameMesh);
+        const art = new THREE.Mesh(
+          new THREE.PlaneGeometry(0.68, 0.88),
+          new THREE.MeshBasicMaterial({ map: createWallArtTexture(palette) })
+        );
+        art.position.z = 0.043;
+        frame.add(art);
+        roomGroup.add(frame);
+      }
+      addFramedArt(-2.45, ['#1e3a5f', '#7c3aed', '#fbbf24']);
+      addFramedArt(2.45, ['#134e4a', '#166534', '#fda4af']);
+
+      [-2.5, -1.25, 0, 1.25, 2.5].forEach(z => {
+        const beam = new THREE.Mesh(
+          new THREE.BoxGeometry(0.08, 0.12, 7),
+          new THREE.MeshStandardMaterial({ color: 0xb9a98e, roughness: 0.72 })
+        );
+        beam.position.set(0, 3.32, z);
+        beam.castShadow = true;
+        roomGroup.add(beam);
+      });
+
+      const backTrim = new THREE.Mesh(new THREE.BoxGeometry(8, 0.12, 0.04), trimMat);
+      backTrim.position.set(0, 0.06, 3.48);
+      roomGroup.add(backTrim);
+      [-3.98, 3.98].forEach(x => {
+        const sideTrim = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.12, 7), trimMat);
+        sideTrim.position.set(x, 0.06, 0);
+        roomGroup.add(sideTrim);
+      });
+
+      // A furnished bookshelf on the right wall, with individually readable covers.
+      const BOOK_CATALOG = {
+        '1984': {
+          title: '1984',
+          author: 'George Orwell',
+          color: '#9b2c2c',
+          summary: 'In a tightly controlled future state, Winston Smith works in the records department while privately questioning the regime’s version of reality. His attempt to preserve independent thought brings him into conflict with surveillance, propaganda, and power.',
+          url: 'https://books.google.com/books?vid=ISBN9780451524935',
+          link: 'Open Google Books preview',
+          note: 'This is an original summary, not the novel text. Preview availability varies by region.'
+        },
+        'animal-farm': {
+          title: 'Animal Farm',
+          author: 'George Orwell',
+          color: '#426b43',
+          summary: 'A group of farm animals drive out their human owner and try to build a fair community. Over time, a new leadership turns the revolution’s ideals into a tool for privilege and control.',
+          url: 'https://books.google.com/books?vid=ISBN9780451526342',
+          link: 'Open Google Books preview',
+          note: 'This is an original summary, not the novel text. Preview availability varies by region.'
+        },
+        'alice': {
+          title: 'Alice’s Adventures in Wonderland',
+          author: 'Lewis Carroll',
+          color: '#25587a',
+          summary: 'Alice follows a hurried rabbit underground and wanders through a dreamlike world of curious creatures, strange rules, and playful word puzzles.',
+          url: 'https://www.gutenberg.org/files/11/11-h/11-h.htm',
+          link: 'Read the full public-domain book',
+          note: 'Full text hosted by Project Gutenberg.'
+        },
+        'time-machine': {
+          title: 'The Time Machine',
+          author: 'H. G. Wells',
+          color: '#80552b',
+          summary: 'An inventor travels far into Earth’s future and discovers that humanity has changed in unexpected and unsettling ways.',
+          url: 'https://www.gutenberg.org/files/35/35-h/35-h.htm',
+          link: 'Read the full public-domain book',
+          note: 'Full text hosted by Project Gutenberg.'
+        }
+      };
+      const interactiveBooks = [];
+      const bookshelf = new THREE.Group();
+      bookshelf.position.set(3.55, 0, 0.2);
+      bookshelf.rotation.y = -Math.PI / 2;
+      const shelfWood = new THREE.MeshStandardMaterial({ color: 0x5a3926, roughness: 0.58 });
+      function addShelfBoard(y, depth = 0.38) {
+        const board = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.055, depth), shelfWood);
+        board.position.set(0, y, 0);
+        board.castShadow = true;
+        board.receiveShadow = true;
+        bookshelf.add(board);
+      }
+      const shelfBack = new THREE.Mesh(new THREE.BoxGeometry(1.22, 1.88, 0.045), shelfWood);
+      shelfBack.position.set(0, 0.96, -0.18);
+      bookshelf.add(shelfBack);
+      [-0.585, 0.585].forEach(x => {
+        const panel = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.92, 0.42), shelfWood);
+        panel.position.set(x, 0.96, 0);
+        panel.castShadow = true;
+        bookshelf.add(panel);
+      });
+      [0.07, 0.62, 1.17, 1.72].forEach(y => addShelfBoard(y));
+
+      function createBookCover(book) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 256;
+        canvas.height = 384;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = book.color;
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = 'rgba(255,255,255,0.16)';
+        ctx.fillRect(18, 18, 220, 348);
+        ctx.strokeStyle = '#e8d7a8';
+        ctx.lineWidth = 5;
+        ctx.strokeRect(28, 28, 200, 328);
+        ctx.fillStyle = '#fff8e7';
+        ctx.textAlign = 'center';
+        ctx.font = 'bold 27px Georgia, serif';
+        const words = book.title.split(' ');
+        let line = '';
+        let y = 145;
+        words.forEach((word, index) => {
+          const next = line ? line + ' ' + word : word;
+          if (ctx.measureText(next).width > 188 && line) {
+            ctx.fillText(line, 128, y);
+            y += 34;
+            line = word;
+          } else {
+            line = next;
+          }
+          if (index === words.length - 1) ctx.fillText(line, 128, y);
+        });
+        ctx.font = '16px Georgia, serif';
+        ctx.fillText(book.author, 128, 315);
+        return new THREE.CanvasTexture(canvas);
+      }
+
+      function addBook(bookId, x, shelfY) {
+        const book = BOOK_CATALOG[bookId];
+        const cover = new THREE.MeshStandardMaterial({ map: createBookCover(book), roughness: 0.8 });
+        const spine = new THREE.MeshStandardMaterial({ color: book.color, roughness: 0.85 });
+        const pages = new THREE.MeshStandardMaterial({ color: 0xe7dcc0, roughness: 0.95 });
+        const bookMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(0.18, 0.31, 0.045),
+          [spine, spine, pages, pages, cover, spine]
+        );
+        bookMesh.position.set(x, shelfY + 0.185, 0.045);
+        bookMesh.castShadow = true;
+        bookMesh.userData.bookId = bookId;
+        bookshelf.add(bookMesh);
+        interactiveBooks.push(bookMesh);
+      }
+
+      addBook('alice', -0.34, 0.1);
+      addBook('time-machine', -0.1, 0.1);
+      addBook('1984', -0.34, 0.65);
+      addBook('animal-farm', -0.1, 0.65);
+      const fillerBookColors = [0x634269, 0x314b5d, 0x9a7046, 0x52654c, 0x76504a, 0x39435c];
+      [0.14, 0.38].forEach((x, i) => {
+        [0.1, 0.65, 1.2].forEach((shelfY, row) => {
+          const filler = new THREE.Mesh(
+            new THREE.BoxGeometry(0.17, 0.29, 0.045),
+            new THREE.MeshStandardMaterial({ color: fillerBookColors[(i + row * 2) % fillerBookColors.length], roughness: 0.82 })
+          );
+          filler.position.set(x, shelfY + 0.175, 0.045);
+          filler.rotation.z = (i - 0.5) * 0.025;
+          filler.castShadow = true;
+          bookshelf.add(filler);
+        });
+      });
+      roomGroup.add(bookshelf);
+
+      // Cushions, a throw, and a side table add detail around the seating area.
+      const pillowMat = new THREE.MeshStandardMaterial({ color: 0xc07b58, roughness: 0.95 });
+      [-0.72, 0.72].forEach((x, index) => {
+        const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.35, 0.16), pillowMat);
+        pillow.position.set(x, 0.76, 1.38);
+        pillow.rotation.z = index ? -0.12 : 0.12;
+        pillow.castShadow = true;
+        roomGroup.add(pillow);
+      });
+      const throwBlanket = new THREE.Mesh(
+        new THREE.BoxGeometry(0.78, 0.045, 0.8),
+        new THREE.MeshStandardMaterial({ color: 0x536a78, roughness: 0.98 })
+      );
+      throwBlanket.position.set(-0.88, 0.55, 1.07);
+      throwBlanket.rotation.z = -0.08;
+      throwBlanket.castShadow = true;
+      roomGroup.add(throwBlanket);
+
+      const sideTable = new THREE.Group();
+      sideTable.position.set(1.72, 0, 1.05);
+      const sideTop = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.07, 0.58), tableWoodMat);
+      sideTop.position.y = 0.54;
+      sideTop.castShadow = true;
+      sideTable.add(sideTop);
+      [[-0.25, -0.22], [0.25, -0.22], [-0.25, 0.22], [0.25, 0.22]].forEach(([x, z]) => {
+        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.52, 0.045), legMat);
+        leg.position.set(x, 0.27, z);
+        leg.castShadow = true;
+        sideTable.add(leg);
+      });
+      const coaster = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.105, 0.105, 0.012, 28),
+        new THREE.MeshStandardMaterial({ color: 0xc4a77d, roughness: 0.92 })
+      );
+      coaster.position.set(0.14, 0.583, -0.08);
+      sideTable.add(coaster);
+      const mug = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.055, 0.048, 0.12, 20),
+        new THREE.MeshStandardMaterial({ color: 0xe8e3d7, roughness: 0.32 })
+      );
+      mug.position.set(0.14, 0.65, -0.08);
+      mug.castShadow = true;
+      sideTable.add(mug);
+      roomGroup.add(sideTable);
+
+      function openBook(bookId) {
+        const book = BOOK_CATALOG[bookId];
+        if (!book) return;
+        document.getElementById('book-reader-author').textContent = book.author;
+        document.getElementById('book-reader-title').textContent = book.title;
+        document.getElementById('book-reader-summary').textContent = book.summary;
+        const link = document.getElementById('book-reader-link');
+        link.href = book.url;
+        link.textContent = book.link;
+        document.getElementById('book-reader-note').textContent = book.note;
+        const reader = document.getElementById('book-reader');
+        reader.classList.remove('hidden');
+        reader.classList.add('flex');
+      }
+
+      function closeBook() {
+        const reader = document.getElementById('book-reader');
+        reader.classList.add('hidden');
+        reader.classList.remove('flex');
+      }
+
+      document.getElementById('book-reader-close').addEventListener('click', closeBook);
+      document.getElementById('book-reader').addEventListener('click', event => {
+        if (event.target.id === 'book-reader') closeBook();
+      });
+      window.addEventListener('keydown', event => {
+        if (event.key === 'Escape') closeBook();
+      });
+
       // ------------------------------------------------------------------
       // 5. Lighting Setup
       // ------------------------------------------------------------------
@@ -1316,6 +1601,11 @@
         playerRig.add(controller);
         controller.addEventListener('selectstart', () => {
           raycaster.setFromXRController(controller);
+          const bookHit = raycaster.intersectObjects(interactiveBooks, false)[0];
+          if (bookHit) {
+            openBook(bookHit.object.userData.bookId);
+            return;
+          }
           if (raycaster.intersectObject(phoneGroup, true).length > 0) {
             state.phoneAwake = !state.phoneAwake;
             updatePhoneScreen();
@@ -1403,7 +1693,8 @@
             return;
           }
           const session = await navigator.xr.requestSession('immersive-vr', {
-            optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking']
+            optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking', 'dom-overlay'],
+            domOverlay: { root: document.body }
           });
           state.xrSession = session;
           renderer.xr.setReferenceSpaceType('local-floor');
@@ -1538,8 +1829,10 @@
             pointerNDC.x = (e.clientX / window.innerWidth) * 2 - 1;
             pointerNDC.y = -(e.clientY / window.innerHeight) * 2 + 1;
             raycaster.setFromCamera(pointerNDC, camera);
-            const hits = raycaster.intersectObject(phoneGroup, true);
-            if (hits.length > 0) {
+            const bookHit = raycaster.intersectObjects(interactiveBooks, false)[0];
+            if (bookHit) {
+              openBook(bookHit.object.userData.bookId);
+            } else if (raycaster.intersectObject(phoneGroup, true).length > 0) {
               state.phoneAwake = !state.phoneAwake;
               updatePhoneScreen();
               showToast(state.phoneAwake ? '📱 Phone screen awake' : '📱 Phone screen locked');
