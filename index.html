@@ -1292,18 +1292,50 @@
         });
       });
 
+      const xrControllerGrips = [renderer.xr.getControllerGrip(0), renderer.xr.getControllerGrip(1)];
+      const xrControllerRays = [renderer.xr.getController(0), renderer.xr.getController(1)];
+      const xrControllerHands = [createArticulatedHandModel(false), createArticulatedHandModel(true)];
+
+      xrControllerGrips.forEach((grip, index) => {
+        const hand = xrControllerHands[index];
+        hand.root.visible = false;
+        hand.root.position.set(0, -0.025, 0.015);
+        grip.add(hand.root);
+        playerRig.add(grip);
+
+        grip.addEventListener('connected', event => {
+          grip.userData.handedness = event.data.handedness;
+          hand.root.scale.x = event.data.handedness === (index === 0 ? 'left' : 'right') ? 1 : -1;
+        });
+        grip.addEventListener('disconnected', () => {
+          grip.userData.handedness = null;
+          hand.root.visible = false;
+        });
+
+        const controller = xrControllerRays[index];
+        playerRig.add(controller);
+        controller.addEventListener('selectstart', () => {
+          raycaster.setFromXRController(controller);
+          if (raycaster.intersectObject(phoneGroup, true).length > 0) {
+            state.phoneAwake = !state.phoneAwake;
+            updatePhoneScreen();
+            showToast(state.phoneAwake ? '📱 Phone screen awake' : '📱 Phone screen locked');
+          }
+        });
+      });
+
       function updateXRHandTracking(frame, refSpace) {
-        if (!state.handsVisible || !state.xrSession || !frame || !refSpace) return false;
-        let anyHandTracked = false;
-        let handIdx = 0;
+        const trackedHands = [false, false];
+        if (!state.xrSession || !frame || !refSpace) return trackedHands;
 
         for (const source of state.xrSession.inputSources) {
-          if (source.hand && handIdx < 2) {
-            anyHandTracked = true;
+          const handIdx = source.handedness === 'left' ? 0 : source.handedness === 'right' ? 1 : -1;
+          if (source.hand && handIdx >= 0) {
+            trackedHands[handIdx] = true;
             const jointsMap = xrHandJointGroups[handIdx];
             for (const [jName, mesh] of Object.entries(jointsMap)) {
               const jointSpace = source.hand.get(jName);
-              if (jointSpace) {
+              if (state.handsVisible && jointSpace) {
                 const pose = frame.getJointPose(jointSpace, refSpace);
                 if (pose) {
                   mesh.visible = true;
@@ -1314,10 +1346,38 @@
                 }
               }
             }
-            handIdx++;
           }
         }
-        return anyHandTracked;
+        xrHandJointGroups.forEach((joints, index) => {
+          if (!state.handsVisible || !trackedHands[index]) {
+            Object.values(joints).forEach(mesh => { mesh.visible = false; });
+          }
+        });
+        return trackedHands;
+      }
+
+      function updateXRControllerHands(trackedHands) {
+        if (!state.xrSession) return;
+        for (let index = 0; index < xrControllerGrips.length; index++) {
+          const grip = xrControllerGrips[index];
+          const hand = xrControllerHands[index];
+          const handIdx = grip.userData.handedness === 'left' ? 0 : grip.userData.handedness === 'right' ? 1 : -1;
+          const source = handIdx >= 0
+            ? Array.from(state.xrSession.inputSources).find(input => input.handedness === grip.userData.handedness)
+            : null;
+          const buttons = source && source.gamepad ? source.gamepad.buttons : [];
+          const trigger = buttons[0] ? buttons[0].value : 0;
+          const squeeze = buttons[1] ? buttons[1].value : 0;
+
+          hand.root.visible = state.handsVisible && handIdx >= 0 && !trackedHands[handIdx];
+          hand.fingers.forEach((finger, fingerIndex) => {
+            const triggerCurl = fingerIndex === 1 || fingerIndex === 2 ? trigger * 1.1 : 0;
+            const gripCurl = fingerIndex === 0 || fingerIndex === 3 || fingerIndex === 4 ? squeeze * 0.9 : 0;
+            const curl = 0.08 + triggerCurl + gripCurl;
+            finger.basePivot.rotation.x = -curl;
+            finger.midPivot.rotation.x = -curl * 1.2;
+          });
+        }
       }
 
       // ------------------------------------------------------------------
@@ -1349,12 +1409,14 @@
           renderer.xr.setReferenceSpaceType('local-floor');
           await renderer.xr.setSession(session);
           vrBtnText.textContent = 'Exit VR';
-          xrStatusText.textContent = 'VR Active • Left Stick Walk, Right Stick Look';
+          xrStatusText.textContent = 'VR Active • Sticks: Move/Look • Trigger: Curl • Grip: Grab';
           document.getElementById('youtube-3d-wrapper').classList.add('hidden-tv');
           camera.position.set(0, 0, 0);
 
           session.addEventListener('end', () => {
             state.xrSession = null;
+            xrControllerHands.forEach(hand => { hand.root.visible = false; });
+            xrHandJointGroups.forEach(joints => Object.values(joints).forEach(mesh => { mesh.visible = false; }));
             vrBtnText.textContent = 'Enter VR';
             xrStatusText.textContent = 'Desktop Preview • Drag or use Joysticks';
             camera.position.set(0, 1.55, 0);
@@ -1891,9 +1953,10 @@
         if (state.xrSession) {
           handleXRThumbsticks(dt);
           const refSpace = renderer.xr.getReferenceSpace();
-          const tracked = updateXRHandTracking(frame, refSpace);
-          desktopLeftHand.root.visible = state.handsVisible && !tracked;
-          desktopRightHand.root.visible = state.handsVisible && !tracked;
+          const trackedHands = updateXRHandTracking(frame, refSpace);
+          updateXRControllerHands(trackedHands);
+          desktopLeftHand.root.visible = false;
+          desktopRightHand.root.visible = false;
         } else {
           // Desktop Right Joystick + Arrow keys -> Look around
           const lookX = state.joyRight.x + (state.keys['ArrowRight'] ? 1 : 0) - (state.keys['ArrowLeft'] ? 1 : 0);
